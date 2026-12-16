@@ -4,6 +4,7 @@
       *>   file (both sorted on account number), writes the updated
       *>   master file and the rejected transactions.
       *>   Step 2: file matching skeleton (business rules in step 3).
+      *>   Step 3: business rules and balance update (agios in step 4).
       *>   =============================================================
        identification division.
        program-id. MAJCPT.
@@ -84,12 +85,31 @@
            05 WS-NB-CPT-ECRITS         PIC 9(07) VALUE 0.
            05 WS-NB-TRX-LUES           PIC 9(07) VALUE 0.
            05 WS-NB-TRX-TRAITEES       PIC 9(07) VALUE 0.
+           05 WS-NB-TRX-ACCEPTEES      PIC 9(07) VALUE 0.
            05 WS-NB-REJETS             PIC 9(07) VALUE 0.
+
+      *>   Accepted movements totals, used for the accounting check
+       01  WS-TOTAUX.
+           05 WS-TOT-CREDITS           PIC S9(13)V99 VALUE 0.
+           05 WS-TOT-DEBITS            PIC S9(13)V99 VALUE 0.
+
+      *>   Work fields for the overdraft check
+       01  WS-CALCULS.
+      *>       Balance if the debit were applied
+           05 WS-SOLDE-PROJETE          PIC S9(11)V99 VALUE 0.
+      *>       Lowest balance allowed: minus the authorized overdraft
+           05 WS-SOLDE-PLANCHER        PIC S9(11)V99 VALUE 0.
+
+      *>   Edited fields for display (sign, decimal point)
+       01  WS-AFFICHAGE.
+           05 WS-MONTANT-AFF           PIC -(12)9.99.
+           05 WS-SOLDE-AFF             PIC -(12)9.99.
 
        procedure division.
       *>   ----------------------------------------------------------------
       *>   Main flow: init, matching loop until both files are exhausted
       *>   ----------------------------------------------------------------
+      *>   cobol-lint CL002 0000-principal
        0000-PRINCIPAL.
            perform 1000-INITIALISATION
            perform 2000-RAPPROCHEMENT
@@ -168,8 +188,79 @@
       *>   --------------------------------------------------------------
        2200-TRAITER-TRANSACTION.
            add 1 to WS-NB-TRX-TRAITEES
-           display "MATCH  " TRX-NUM-COMPTE " " TRX-CODE " "
-                   TRX-MONTANT.
+           evaluate true
+      *>       Only active accounts can receive movements
+               when not WS-CPT-ACTIF
+                   move "R02"                  to WS-REJ-CODE
+                   move "COMPTE CLOTURE"       to WS-REJ-MOTIF
+                   perform 7000-ECRIRE-REJET
+      *>       Unknown operation code: direction cannot be decided
+               when not TRX-DEBIT and not TRX-CREDIT
+                   move "R04"                  to WS-REJ-CODE
+                   move "CODE OPERATION INVALIDE"
+                                               to WS-REJ-MOTIF
+                   perform 7000-ECRIRE-REJET
+      *>       Amount must be numeric (tested first) and not zero
+               when TRX-MONTANT not numeric
+                   move "R05"                  to WS-REJ-CODE
+                   move "MONTANT NON NUMERIQUE"    to WS-REJ-MOTIF
+                   perform 7000-ECRIRE-REJET
+               when TRX-MONTANT = 0
+                   move "R05"                  to WS-REJ-CODE
+                   move "MONTANT NUL"          to WS-REJ-MOTIF
+                   perform 7000-ECRIRE-REJET
+               when TRX-CREDIT
+                   perform 2210-CREDITER
+               when other
+                   perform 2220-DEBITER
+           end-evaluate.
+
+      *>   -------------------------------------------------------------
+      *>   Credit: always accepted on an active account
+      *>   -------------------------------------------------------------
+       2210-CREDITER.
+           add TRX-MONTANT to WS-CPT-SOLDE
+               on size error
+                   display "MAJCPT - BALANCE OVERFLOW ON "
+                           TRX-NUM-COMPTE
+                   perform 9900-ABANDON
+           end-add
+           add TRX-MONTANT to WS-TOT-CREDITS
+           perform 2290-ACCEPTER.
+
+      *>   -------------------------------------------------------------
+      *>   Debit: accepted only if the new balance stays above
+      *>   minus the authorized overdraft
+      *>   -------------------------------------------------------------
+       2220-DEBITER.
+           compute WS-SOLDE-PROJETE = WS-CPT-SOLDE - TRX-MONTANT
+               on size error
+                   display "MAJCPT - BALANCE OVERFLOW ON "
+                           TRX-NUM-COMPTE
+                   perform 9900-ABANDON
+           end-compute
+           compute WS-SOLDE-PLANCHER = 0 - WS-CPT-DECOUVERT-AUT
+           if WS-SOLDE-PROJETE < WS-SOLDE-PLANCHER
+               move "R03"                      to WS-REJ-CODE
+               move "DEPASSEMENT DECOUVERT AUTORISE"
+                                               to WS-REJ-MOTIF
+               perform 7000-ECRIRE-REJET
+           else
+               move WS-SOLDE-PROJETE to WS-CPT-SOLDE
+               add TRX-MONTANT to WS-TOT-DEBITS
+               perform 2290-ACCEPTER
+           end-if.
+
+      *>   -------------------------------------------------------------
+      *>   Common end of an accepted movement: counter, date, trace
+      *>   -------------------------------------------------------------
+       2290-ACCEPTER.
+           add 1 to WS-NB-TRX-ACCEPTEES
+           move TRX-DATE       to WS-CPT-DATE-MAJ
+           move TRX-MONTANT    to WS-MONTANT-AFF
+           move WS-CPT-SOLDE   to WS-SOLDE-AFF
+           display "OK     " TRX-NUM-COMPTE " " TRX-CODE " "
+                   WS-MONTANT-AFF " SOLDE " WS-SOLDE-AFF.
        
       *>   -------------------------------------------------------------
       *>   Write the current transaction to the reject file
@@ -241,7 +332,12 @@
            display "COMPTES ECRITS         : " WS-NB-CPT-ECRITS
            display "TRANSACTIONS LUES      : " WS-NB-TRX-LUES
            display "TRANSACTIONS TRAITEES  : " WS-NB-TRX-TRAITEES
+           display "TRANSACTIONS ACCEPTEES : " WS-NB-TRX-ACCEPTEES
            display "REJETS                 : " WS-NB-REJETS.
+           move WS-TOT-CREDITS to WS-MONTANT-AFF
+           display "TOTAL CREDITS          : " WS-MONTANT-AFF
+           move WS-TOT-DEBITS to WS-MONTANT-AFF
+           display "TOTAL DEBITS           : " WS-MONTANT-AFF.
 
       *>   -------------------------------------------------------------
       *>   Fatal error: stop the batch with a non zero return code
