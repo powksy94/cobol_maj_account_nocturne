@@ -488,7 +488,7 @@
            string  WS-DS-JJ "/" WS-DS-MM "/" WS-DS-AAAA
                    delimited by size into WS-LT-DATE
            end-string
-           string  WS-DS-HH ":" WS-DS-MN ":" WS-LT-SS
+           string  WS-DS-HH ":" WS-DS-MN ":" WS-DS-SS
                    delimited by size into WS-LT-HEURE
            end-string
            move WS-LIGNE-TIRETS to RAP-LIGNE
