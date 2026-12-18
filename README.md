@@ -18,7 +18,12 @@ Projet d'apprentissage du COBOL, compilé avec GnuCOBOL.
 - **Agios** : calculés sur le solde débiteur de fin de journée, arrondis au centime.
 - **Contrôle d'équilibre comptable** : les soldes finaux écrits doivent être égaux aux
   soldes initiaux + crédits - débits - agios.
-- **Rapport de contrôle** : volumétrie, rejets par motif, équilibre comptable.
+- **Rapport de contrôle** : volumétrie, rejets par motif, relevés par langue,
+  équilibre comptable.
+- **Relevés clients multilingues** : un enregistrement de données par compte actif,
+  dans la langue du client (`FR` ou `EN`), destiné à l'outil d'éditique qui met en
+  forme le relevé. Une langue absente ou inconnue prend la langue par défaut de la
+  banque (`FR`) et elle est comptée dans le rapport.
 - **Codes retour** exploitables par un ordonnanceur de chaîne batch.
 
 ## Flux de traitement
@@ -26,9 +31,11 @@ Projet d'apprentissage du COBOL, compilé avec GnuCOBOL.
 ```
 data/comptes.dat ───────┐                    ┌──> data/out/comptes-maj.dat
   (soldes de la veille) │                    │      (nouveaux soldes)
-                        ├──> MAJCPT ─────────┼──> data/out/rejets.dat
-data/transactions.dat ──┘                    │      (opérations refusées)
-  (opérations du jour)                       └──> data/out/rapport.txt
+                        │                    ├──> data/out/rejets.dat
+                        ├──> MAJCPT ─────────┤      (opérations refusées)
+data/transactions.dat ──┘                    ├──> data/out/releves.dat
+  (opérations du jour)                       │      (données des relevés clients)
+                                             └──> data/out/rapport.txt
                                                     (rapport de contrôle)
 ```
 
@@ -40,7 +47,8 @@ data/transactions.dat ──┘                    │      (opérations refusé
 ├── copy/                 copybooks (description des enregistrements)
 │   ├── CPTREC.cpy        compte client
 │   ├── TRXREC.cpy        transaction
-│   └── REJREC.cpy        rejet
+│   ├── REJREC.cpy        rejet
+│   └── RELREC.cpy        données de relevé client
 ├── data/                 jeux de test en entrée
 │   ├── comptes.dat
 │   └── transactions.dat
@@ -99,7 +107,8 @@ Les montants sont stockés sans virgule : les deux derniers chiffres sont les ce
 | 57-65 | Découvert autorisé | `9(07)V99` | `000100000` = 1 000,00 |
 | 66-69 | Taux annuel des agios (%) | `9(02)V99` | `1800` = 18 % |
 | 70-77 | Date de dernière mise à jour | `AAAAMMJJ` | `20261213` |
-| 78-80 | Réserve | `X(03)` | |
+| 78-79 | Langue du client (`FR`, `EN`, espaces = non renseignée) | `X(02)` | `FR` |
+| 80 | Réserve | `X(01)` | |
 
 ### Transaction (`TRXREC`, 80 caractères), triée par compte, date et heure
 
@@ -119,6 +128,26 @@ Codes opération : `CB` paiement carte, `VE` virement émis, `PR` prélèvement,
 ### Rejet (`REJREC`, 120 caractères)
 
 Image complète de la transaction (80 caractères), suivie du code rejet (3) et du motif (37).
+
+### Relevé (`RELREC`, 120 caractères), un par compte actif
+
+Données seules, sans texte : l'outil d'éditique choisit le modèle de relevé
+correspondant à la langue et y place les valeurs.
+
+| Positions | Champ | Format | Exemple |
+|---|---|---|---|
+| 1-11 | Numéro de compte | `X(11)` | `10000000002` |
+| 12-41 | Nom du client | `X(30)` | `MARTIN SOPHIE` |
+| 42-43 | Langue du relevé | `X(02)` | `EN` |
+| 44-51 | Date de l'arrêté | `AAAAMMJJ` | `20261218` |
+| 52-65 | Solde initial signé | `S9(11)V99`, signe en tête | `+0000000020000` = 200,00 |
+| 66-78 | Total des crédits acceptés | `9(11)V99` | `0000000003000` = 30,00 |
+| 79-91 | Total des débits acceptés | `9(11)V99` | `0000000000000` |
+| 92-102 | Agios | `9(09)V99` | `00000000000` |
+| 103-116 | Solde final signé | `S9(11)V99`, signe en tête | `+0000000023000` = 230,00 |
+| 117-120 | Réserve | `X(04)` | |
+
+Un compte clôturé ne produit pas de relevé.
 
 ## Règles de gestion
 
@@ -157,7 +186,7 @@ Le jeu de test fourni couvre chaque cas de rejet ; l'exécution se termine avec 
 
 ```
 ================================================================================
-MAJCPT - ARRETE COMPTABLE NOCTURNE      EDITE LE 16/12/2026 A 12:30:47
+MAJCPT - ARRETE COMPTABLE NOCTURNE      EDITE LE 18/12/2026 A 15:54:24
 ================================================================================
 
  VOLUMETRIE
@@ -169,12 +198,18 @@ MAJCPT - ARRETE COMPTABLE NOCTURNE      EDITE LE 16/12/2026 A 12:30:47
    TRANSACTIONS REJETEES ..................      8
 
  REJETS PAR MOTIF
-   R01 COMPTE INEXISTANT ..................      2
-   R02 COMPTE CLOTURE .....................      1
-   R03 DEPASSEMENT DECOUVERT ..............      2
-   R04 CODE OPERATION INVALIDE ............      1
-   R05 MONTANT NUL OU NON NUMERIQUE .......      1
-   R06 RUPTURE DE SEQUENCE ................      1
+   R01 COMPTE INEXISTANT .........               2
+   R02 COMPTE CLOTURE ............               1
+   R03 DEPASSEMENT DECOUVERT .....               2
+   R04 CODE OPERATION INVALIDE ...               1
+   R05 MONTANT NUL OU NON NUM ....               1
+   R06 RUPTURE DE SEQUENCE .......               1
+
+ RELEVES CLIENTS
+   RELEVES PRODUITS (COMPTES ACTIFS) ......      4
+     DONT FRANCAIS (FR) ...................      2
+     DONT ANGLAIS (EN) ....................      2
+   LANGUE ABSENTE OU INCONNUE .............      1
 
  EQUILIBRE COMPTABLE
    SOLDES INITIAUX ........................           1450.00
@@ -189,6 +224,9 @@ MAJCPT - ARRETE COMPTABLE NOCTURNE      EDITE LE 16/12/2026 A 12:30:47
 ================================================================================
 ```
 
+Le compte `10000000005` n'a pas de langue : son relevé est produit en français et
+le batch affiche `LANGUE 10000000005 CODE '  ' INCONNU, FR PAR DEFAUT`.
+
 ## Points techniques
 
 - **Copybooks paramétrés** : `CPTREC` sert pour le fichier lu, le fichier écrit et la
@@ -197,3 +235,8 @@ MAJCPT - ARRETE COMPTABLE NOCTURNE      EDITE LE 16/12/2026 A 12:30:47
   `ON SIZE ERROR`, arrondi explicite avec `ROUNDED`.
 - **Fins de ligne** : `.gitattributes` force les fins de ligne LF sur les scripts et
   les fichiers de données, lus sous Linux.
+- **Séparation données / présentation** : le batch ne produit aucun texte de relevé,
+  seulement des données et un code langue. La traduction relève de l'outil
+  d'éditique, comme dans les systèmes bancaires réels.
+- **Niveaux 88 de validation** : `LANGUE-CONNUE VALUES "FR" "EN"` teste en une
+  condition qu'un code fait partie des langues gérées.
