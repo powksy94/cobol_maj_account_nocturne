@@ -1,10 +1,12 @@
       *>   =============================================================
       *>   MAJCPT - Nightly account update batch
       *>   Matches the account master file with the daily transaction
-      *>   file (both sorted on account number), writes the updated
-      *>   master file and the rejected transactions.
-      *>   Step 2: file matching skeleton (business rules in step 3).
-      *>   Step 3: business rules and balance update (agios in step 4).
+      *>   file (both sorted on account number), applies the business
+      *>   rules, charges overdraft interest (agios), writes the updated
+      *>   master file, the rejected transactions and a control report
+      *>   with the accounting balance check.
+      *>   Return codes:   0 = OK, 4 = rejects present,
+      *>                   12 = accounting imbalance, 16 = abnormal end
       *>   =============================================================
        identification division.
        program-id. MAJCPT.
@@ -32,6 +34,11 @@
                assign to "data/out/rejets.dat"
                organization is line sequential
                file status is WS-FS-REJ.
+      *>   Output: financial control report for the accounting team
+           select F-RAPPORT
+               assign to "data/out/rapport.txt"
+               organization is line sequential
+               file status is WS-FS-RAP.
        
        data division.
        file section.
@@ -47,6 +54,10 @@
        fd F-REJETS.
        copy REJREC.
 
+      *>   One printed line of the report
+       fd F-RAPPORT.
+       01  RAP-LIGNE                   PIC X(80).
+
        working-storage section.
       *> File status of every file ("00" = OK, "10" = end of file)
        01  WS-FILE-STATUS.
@@ -54,6 +65,7 @@
            05  WS-FS-TRX           PIC X(02) VALUE SPACES.
            05  WS-FS-MAJ           PIC X(02) VALUE SPACES.
            05  WS-FS-REJ           PIC X(02) VALUE SPACES.
+           05  WS-FS-RAP           PIC X(02) VALUE SPACES.
 
       *>   Matching keys: set to HIGH-VALUES at end of file so that the
       *>   other file is always processed first
@@ -83,31 +95,102 @@
        01  WS-COMPTEURS.
            05 WS-NB-CPT-LUS            PIC 9(07) VALUE 0.
            05 WS-NB-CPT-ECRITS         PIC 9(07) VALUE 0.
+           05 WS-NB-CPT-AGIOS          PIC 9(07) VALUE 0.
            05 WS-NB-TRX-LUES           PIC 9(07) VALUE 0.
            05 WS-NB-TRX-TRAITEES       PIC 9(07) VALUE 0.
            05 WS-NB-TRX-ACCEPTEES      PIC 9(07) VALUE 0.
            05 WS-NB-REJETS             PIC 9(07) VALUE 0.
 
-      *>   Accepted movements totals, used for the accounting check
-       01  WS-TOTAUX.
-           05 WS-TOT-CREDITS           PIC S9(13)V99 VALUE 0.
-           05 WS-TOT-DEBITS            PIC S9(13)V99 VALUE 0.
+      *>   Reject counters by reason: entry n counts code R0n
+       01  WS-REJET-PAR-CODE.
+           05  WS-NB-REJETS-CODE       PIC 9(07) VALUE 0
+                                       OCCURS 6 TIMES.
+      *>   Table subscript, taken from the reject code digits
+       01  WS-IDX                      PIC 9(02) VALUE 0.
 
-      *>   Work fields for the overdraft check
+      *>   Reject reason labels for the report. FILLER entries hold
+      *>   the values, the REDEFINES gives them back as a table.
+       01  WS-LIB-MOTIFS-VALEURS.
+           05  FILLER PIC X(40) VALUE "R01 COMPTE INEXISTANT .........".
+           05  FILLER PIC X(40) VALUE "R02 COMPTE CLOTURE ............".
+           05  FILLER PIC X(40) VALUE "R03 DEPASSEMENT DECOUVERT .....".
+           05  FILLER PIC X(40) VALUE "R04 CODE OPERATION INVALIDE ...".
+           05  FILLER PIC X(40) VALUE "R05 MONTANT NUL OU NON NUM ....".
+           05  FILLER PIC X(40) VALUE "R06 RUPTURE DE SEQUENCE .......".
+       01  WS-LIB-MOTIFS REDEFINES WS-LIB-MOTIFS-VALEURS.
+           05  WS-LIB-MOTIF            PIC X(40) OCCURS 6 TIMES.
+
+
+      *>   Amounts for the accounting check. Wider than one balance
+      *>   because they add up every account.
+       01  WS-TOTAUX.
+           05  WS-TOT-SOLDES-INIT      PIC S9(13)V99 VALUE 0.
+           05  WS-TOT-CREDITS          PIC S9(13)V99 VALUE 0.
+           05  WS-TOT-DEBITS           PIC S9(13)V99 VALUE 0.
+           05  WS-TOT-AGIOS            PIC S9(13)V99 VALUE 0.
+           05  WS-TOT-SOLDES-ATTENDUS  PIC S9(13)V99 VALUE 0.
+           05  WS-TOT-SOLDES-FIN       PIC S9(13)V99 VALUE 0.
+           05  WS-ECART                PIC S9(13)V99 VALUE 0.
+
+      *>   Work fields for the overdraft check and the agios
        01  WS-CALCULS.
       *>       Balance if the debit were applied
            05 WS-SOLDE-PROJETE          PIC S9(11)V99 VALUE 0.
       *>       Lowest balance allowed: minus the authorized overdraft
            05 WS-SOLDE-PLANCHER        PIC S9(11)V99 VALUE 0.
+      *>       Daily overdraft interest of the current account
+           05 WS-AGIOS                 PIC S9(09)V99 VALUE 0.
 
       *>   Edited fields for display (sign, decimal point)
        01  WS-AFFICHAGE.
            05 WS-MONTANT-AFF           PIC -(12)9.99.
            05 WS-SOLDE-AFF             PIC -(12)9.99.
 
+      *>   Run date and time, from FUNCTION CURRENT-DATE
+       01  WS-DATE-SYSTEME.
+           05  WS-DS-AAAA              PIC X(04).
+           05  WS-DS-MM                PIC X(02).
+           05  WS-DS-JJ                PIC X(02).
+           05  WS-DS-HH                PIC X(02).
+           05  WS-DS-MN                PIC X(02).
+           05  WS-DS-SS                PIC X(02).
+           05  FILLER                  PIC X(07).
+
+      *>   ---------------- Report line layouts (80 chars) -------------
+       01  WS-LIGNE-TIRETS             PIC X(80) VALUE ALL "=".
+
+       01  WS-LIGNE-TITRE.
+           05 FILLER                   PIC X(40)
+                       VALUE "MAJCPT - ARRETE COMPTABLE NOCTURNE".
+           05  FILLER                  PIC X(09) VALUE "EDITE LE ".
+           05  WS-LT-DATE              PIC X(10).
+           05  FILLER                  PIC X(03) VALUE " A ".
+           05  WS-LT-HEURE             PIC X(08).
+           05  FILLER                  PIC X(10) VALUE SPACES.
+
+       01  WS-LIGNE-SECTION.
+           05  FILLER                  PIC X(01) VALUE SPACES.
+           05  WS-LS-TITRE             PIC X(79).
+
+      *>   Label + counter
+       01  WS-LIGNE-COMPTEUR.
+           05  FILLER                  PIC X(03) VALUE SPACES.
+           05  WS-LC-LIBELLE           PIC X(40).
+           05  WS-LC-VALEUR            PIC Z(06)9.
+           05  FILLER                  PIC X(30) VALUES SPACES.
+
+      *>   Label + amount
+       01  WS-LIGNE-MONTANT.
+           05  FILLER                  PIC X(03) VALUE SPACES.
+           05  WS-LM-LIBELLE           PIC X(40).
+           05  WS-LM-VALEUR            PIC -(14)9.99.
+           05  FILLER                  PIC X(19) VALUE SPACES.
+
+
        procedure division.
       *>   ----------------------------------------------------------------
-      *>   Main flow: init, matching loop until both files are exhausted
+      *>   Main flow: init, matching loop until both files are 
+      *>   exhausted, then accounting check and report
       *>   ----------------------------------------------------------------
       *>   cobol-lint CL002 0000-principal
        0000-PRINCIPAL.
@@ -144,6 +227,11 @@
                display "MAJCPT - OPEN REJETS FAILED, FS=" WS-FS-REJ
                perform 9900-ABANDON
            end-if
+           open output F-RAPPORT
+           if WS-FS-RAP not = "00"
+               display "MAJCPT - OPEN RAPPORT FAILED, FS=" WS-FS-RAP
+               perform 9900-ABANDON
+           end-if
 
            perform 8100-LIRE-COMPTE
            perform 8200-LIRE-TRANSACTION.
@@ -170,9 +258,12 @@
            end-evaluate.
 
       *>   -------------------------------------------------------------
-      *>   Write the account in its final state to the new master file
+      *>   End of an account: charge the agios, write the account
+      *>   in its final state to the new master file
       *>   -------------------------------------------------------------
        2100-ECRIRE-COMPTE.
+           perform 2150-CALCULER-AGIOS
+           add WS-CPT-SOLDE to WS-TOT-SOLDES-FIN
            move WS-CPT-RECORD to MAJ-RECORD
            write MAJ-RECORD
            if WS-FS-MAJ not = "00"
@@ -182,9 +273,39 @@
            end-if
            add 1 to WS-NB-CPT-ECRITS.
 
+      *>   -------------------------------------------------------------
+      *>   Daily agios on a negative end of day balance:
+      *>   |balance| x annual rate / 100 / 365, rounded to the cent
+      *>   -------------------------------------------------------------
+       2150-CALCULER-AGIOS.
+           if WS-CPT-SOLDE < 0 and WS-CPT-TAUX-AGIOS > 0
+               compute WS-AGIOS rounded =
+                   (0 - WS-CPT-SOLDE) * WS-CPT-TAUX-AGIOS / 100 / 365
+                   on size error
+                       display "MAJCPT - AGIOS OVERFLOW ON "
+                               WS-CPT-NUM-COMPTE
+                           perform 9900-ABANDON
+               end-compute
+      *>       A very small overdraft can round down to 0.00
+               if WS-AGIOS > 0
+                   subtract WS-AGIOS from WS-CPT-SOLDE
+                       on size error
+                           display "MAJCPT - BALANCE OVERFLOW ON "
+                                   WS-CPT-NUM-COMPTE
+                           perform 9900-ABANDON
+                   end-subtract
+                   add WS-AGIOS to WS-TOT-AGIOS
+                   add 1 to WS-NB-CPT-AGIOS
+                   move WS-AGIOS       to WS-MONTANT-AFF
+                   move WS-CPT-SOLDE   to WS-SOLDE-AFF
+                   display "AGIOS  " WS-CPT-NUM-COMPTE "   "
+                           WS-MONTANT-AFF " SOLDE " WS-SOLDE-AFF
+               end-if
+           end-if.        
+           
       *>   --------------------------------------------------------------
       *>   Apply one transaction to the current account
-      *>   Step 2: trace only, checks and balance update come in step 3
+      *>   Checks are done in order, the first failing one rejects
       *>   --------------------------------------------------------------
        2200-TRAITER-TRANSACTION.
            add 1 to WS-NB-TRX-TRAITEES
@@ -263,7 +384,8 @@
                    WS-MONTANT-AFF " SOLDE " WS-SOLDE-AFF.
        
       *>   -------------------------------------------------------------
-      *>   Write the current transaction to the reject file
+      *>   Write the current transaction to the reject file and count
+      *>   it under its reason code
       *>   -------------------------------------------------------------
        7000-ECRIRE-REJET.
            move TRX-RECORD     to REJ-TRANSACTION
@@ -275,6 +397,9 @@
                perform 9900-ABANDON
            end-if
            add 1 to WS-NB-REJETS
+      *>   "RO3" -> digits "03" -> table entry 3
+           move WS-REJ-CODE(2:2) to WS-IDX
+           add 1 to WS-NB-REJETS-CODE(WS-IDX)
            display "REJET  " TRX-NUM-COMPTE " " WS-REJ-CODE " "
                    WS-REJ-MOTIF.
       
@@ -295,6 +420,7 @@
                    move CPT-NUM-COMPTE to  WS-CLES-CPT
                                            WS-CLES-CPT-PREC
                    move CPT-RECORD     to  WS-CPT-RECORD
+                   add CPT-SOLDE       to  WS-TOT-SOLDES-INIT
            end-read.
       
       *>   -------------------------------------------------------------
@@ -323,21 +449,162 @@
            end-perform.
 
       *>   -------------------------------------------------------------
-      *>   Close files and display run statistics
+      *>   End of run: accounting check, report, close, return code
       *>   -------------------------------------------------------------
        9000-FIN.
+           perform 9100-CONTROLLER-EQUILIBRE
+           perform 9200-EDITER-RAPPORT
            close F-COMPTES F-TRANSACTIONS F-COMPTES-MAJ F-REJETS
-           display "--------------------------------------------"
-           display "COMPTES LUS            : " WS-NB-CPT-LUS
-           display "COMPTES ECRITS         : " WS-NB-CPT-ECRITS
-           display "TRANSACTIONS LUES      : " WS-NB-TRX-LUES
-           display "TRANSACTIONS TRAITEES  : " WS-NB-TRX-TRAITEES
-           display "TRANSACTIONS ACCEPTEES : " WS-NB-TRX-ACCEPTEES
-           display "REJETS                 : " WS-NB-REJETS.
-           move WS-TOT-CREDITS to WS-MONTANT-AFF
-           display "TOTAL CREDITS          : " WS-MONTANT-AFF
-           move WS-TOT-DEBITS to WS-MONTANT-AFF
-           display "TOTAL DEBITS           : " WS-MONTANT-AFF.
+               F-RAPPORT
+           evaluate true
+               when WS-ECART not = 0
+                   move 12 to RETURN-CODE
+               when WS-NB-REJETS > 0
+                   move 4 to RETURN-CODE
+               when other
+                   move 0 to RETURN-CODE
+           end-evaluate.
+
+      *>   -------------------------------------------------------------
+      *>   Accounting balance: what the balances should be from the
+      *>   movements must equal what was actually written, to the cent
+      *>   -------------------------------------------------------------
+       9100-CONTROLLER-EQUILIBRE.
+           compute WS-TOT-SOLDES-ATTENDUS =
+                   WS-TOT-SOLDES-INIT
+                 + WS-TOT-CREDITS
+                 - WS-TOT-DEBITS
+                 - WS-TOT-AGIOS
+           compute WS-ECART =
+                   WS-TOT-SOLDES-FIN - WS-TOT-SOLDES-ATTENDUS.
+      
+      *>   -------------------------------------------------------------
+      *>   Control report: each line is written to the file and shown
+      *>   on the console
+      *>   -------------------------------------------------------------
+       9200-EDITER-RAPPORT.
+      *>   Title with run date dd/mm/yyyy and time hh:mm:ss
+           move function current-date to WS-DATE-SYSTEME
+           string  WS-DS-JJ "/" WS-DS-MM "/" WS-DS-AAAA
+                   delimited by size into WS-LT-DATE
+           end-string
+           string  WS-DS-HH ":" WS-DS-MN ":" WS-LT-HEURE
+                   delimited by size into WS-LT-HEURE
+           end-string
+           move WS-LIGNE-TIRETS to RAP-LIGNE
+           perform 9290-ECRIRE-LIGNE
+           move WS-LIGNE-TITRE to RAP-LIGNE
+           perform 9290-ECRIRE-LIGNE
+           move WS-LIGNE-TIRETS to RAP-LIGNE
+           perform 9290-ECRIRE-LIGNE
+
+      *>   Volumes
+           move "VOLUMETRIE" to WS-LS-TITRE
+           perform 9210-ECRIRE-SECTION
+           move "COMPTES LUS .........................................."
+                                                   to WS-LC-LIBELLE
+           move WS-NB-CPT-LUS                      to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
+           move "COMPTES ECRITS ......................................."
+                                                   to WS-LC-LIBELLE
+           move WS-NB-CPT-ECRITS                   to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
+           move "COMPTES DEBITES D'AGIOS .............................."
+                                                   to WS-LC-LIBELLE
+           move WS-NB-CPT-AGIOS                    to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
+           move "TRANSACTIONS LUES ...................................."
+                                                   to WS-LC-LIBELLE
+           move WS-NB-TRX-LUES                     to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
+           move "TRANSACTIONS ACCEPTEES ..............................."
+                                                   to WS-LC-LIBELLE
+           move WS-NB-TRX-ACCEPTEES                to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
+           move "TRANSACTIONS REJETEES ................................"
+                                                   to WS-LC-LIBELLE
+           move WS-NB-REJETS                       to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
+
+      *>   Rejects by reason, one line per table entry
+           move "REJETS PAR MOTIF" to WS-LS-TITRE
+           perform 9210-ECRIRE-SECTION
+           perform varying WS-IDX from 1 by 1 until WS-IDX > 6
+               move WS-LIB-MOTIF(WS-IDX)   to WS-LC-LIBELLE
+               move WS-NB-REJETS-CODE(WS-IDX) to WS-LC-VALEUR
+               perform 9220-ECRIRE-COMPTEUR
+           end-perform.
+
+      *>   Accounting balance check
+           move "EQUILIBRE COMPTABLE" to WS-LS-TITRE
+           perform 9210-ECRIRE-SECTION
+           move "SOLDES INITIAUX ......................................"
+                                                   to WS-LM-LIBELLE
+           move WS-TOT-SOLDES-INIT                 to WS-LM-VALEUR
+           perform 9230-ECRIRE-MONTANT
+           move "+ CREDITS ACCEPTES ..................................."
+                                                   to WS-LM-LIBELLE
+           move WS-TOT-CREDITS                     to WS-LM-VALEUR
+           perform 9230-ECRIRE-MONTANT
+           move "- DEBITS ACCEPTES ...................................."
+                                                   to WS-LM-LIBELLE
+           move WS-TOT-DEBITS                      to WS-LM-VALEUR
+           perform 9230-ECRIRE-MONTANT
+           move "- AGIOS .............................................."
+                                                   to WS-LM-LIBELLE
+           move WS-TOT-AGIOS                       to WS-LM-VALEUR
+           perform 9230-ECRIRE-MONTANT
+           move "= SOLDES ATTENDUS ...................................."
+                                                   to WS-LM-LIBELLE
+           move WS-TOT-SOLDES-ATTENDUS             to WS-LM-VALEUR
+           perform 9230-ECRIRE-MONTANT
+           move "SOLDES FINAUX ECRITS ................................."
+                                                   to WS-LM-LIBELLE
+           move WS-TOT-SOLDES-FIN                  to WS-LM-VALEUR
+           perform 9230-ECRIRE-MONTANT
+           move "ECART ................................................"
+                                                   to WS-LM-LIBELLE
+           move WS-ECART                           to WS-LM-VALEUR
+           perform 9230-ECRIRE-MONTANT
+
+           move spaces to RAP-LIGNE
+           perform 9290-ECRIRE-LIGNE
+           if WS-ECART = 0
+               move " STATUS : EQUILIBRE VERIFIE AU CENTIME PRES"
+                                       to RAP-LIGNE
+           else
+               move 
+                 " STATUS : DESEQUILIBRE COMPTABLE, ARRETE NON CERTIFIE"
+                                       to RAP-LIGNE
+           end-if
+           perform 9290-ECRIRE-LIGNE
+           move WS-LIGNE-TIRETS to RAP-LIGNE
+           perform 9290-ECRIRE-LIGNE.
+
+      *>   Blank line then section title
+       9210-ECRIRE-SECTION.
+           move spaces to RAP-LIGNE
+           perform 9290-ECRIRE-LIGNE
+           move WS-LIGNE-SECTION to RAP-LIGNE
+           perform 9290-ECRIRE-LIGNE.
+
+       9220-ECRIRE-COMPTEUR.
+           move WS-LIGNE-COMPTEUR to RAP-LIGNE
+           perform 9290-ECRIRE-LIGNE.
+
+       9230-ECRIRE-MONTANT.
+           move WS-LIGNE-MONTANT to RAP-LIGNE
+           perform 9290-ECRIRE-LIGNE.
+
+      *>   Single exit point for every report line
+       9290-ECRIRE-LIGNE.
+           write RAP-LIGNE
+           if WS-FS-RAP not = "00"
+               display "MAJCPT - WRITE RAPPORT FAILED, FS=" WS-FS-RAP
+               perform 9900-ABANDON
+           end-if
+           display RAP-LIGNE.
+
 
       *>   -------------------------------------------------------------
       *>   Fatal error: stop the batch with a non zero return code
