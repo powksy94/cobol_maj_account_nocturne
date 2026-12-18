@@ -20,5 +20,11 @@
            05 :PFX:-TAUX-AGIOS      PIC 9(02)V99.
       *>   Last update date YYYYMMDD
            05 :PFX:-DATE-MAJ        PIC 9(08).
-           05 FILLER                PIC X(03).
+      *>   Customer language for statements and letters (ISO 639-1).
+      *>   Spaces = not provided yet, the bank default applies.
+           05 :PFX:-CODE-LANGUE        PIC X(02).
+                   88 :PFX:-LANGUE-FR      VALUE "FR".
+                   88 :PFX:-LANGUE-EN      VALUE "EN".
+                   88 :PFX:-LANGUE-CONNUE  VALUES "FR" "EN".
+           05 FILLER                   PIC X(01).
            

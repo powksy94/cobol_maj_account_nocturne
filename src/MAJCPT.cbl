@@ -4,7 +4,9 @@
       *>   file (both sorted on account number), applies the business
       *>   rules, charges overdraft interest (agios), writes the updated
       *>   master file, the rejected transactions and a control report
-      *>   with the accounting balance check.
+      *>   with the accounting balance check. Also writes one statement
+      *>   record per active account, in the customer's language, for
+      *>   the document composition tool.
       *>   Return codes:   0 = OK, 4 = rejects present,
       *>                   12 = accounting imbalance, 16 = abnormal end
       *>   =============================================================
@@ -39,6 +41,11 @@
                assign to "data/out/rapport.txt"
                organization is line sequential
                file STATUS is WS-FS-RAP.
+      *>   Output: statement data for the document composition tool
+           select F-RELEVES
+               assign to "data/out/releves.dat"
+               organization is line sequential
+               file status is WS-FS-REL.
        
        data division.
        file section.
@@ -57,6 +64,9 @@
       *>   One printed line of the report
        fd F-RAPPORT.
        01  RAP-LIGNE                   PIC X(80).
+      *>   One statement data record per ative account
+       fd F-RELEVES.
+       copy RELREC.
 
        working-storage section.
       *> File STATUS of every file ("00" = OK, "10" = end of file)
@@ -66,6 +76,7 @@
            05  WS-FS-MAJ           PIC X(02) VALUE SPACES.
            05  WS-FS-REJ           PIC X(02) VALUE SPACES.
            05  WS-FS-RAP           PIC X(02) VALUE SPACES.
+           05  WS-FS-REL           PIC X(02) VALUE SPACES.
 
       *>   Matching keys: set to HIGH-VALUES at end of file so that the
       *>   other file is always processed first
@@ -93,13 +104,30 @@
 
       *>   Run counters
        01  WS-COMPTEURS.
-           05 WS-NB-CPT-LUS            PIC 9(07) VALUE 0.
-           05 WS-NB-CPT-ECRITS         PIC 9(07) VALUE 0.
-           05 WS-NB-CPT-AGIOS          PIC 9(07) VALUE 0.
-           05 WS-NB-TRX-LUES           PIC 9(07) VALUE 0.
-           05 WS-NB-TRX-TRAITEES       PIC 9(07) VALUE 0.
-           05 WS-NB-TRX-ACCEPTEES      PIC 9(07) VALUE 0.
-           05 WS-NB-REJETS             PIC 9(07) VALUE 0.
+           05  WS-NB-CPT-LUS           PIC 9(07) VALUE 0.
+           05  WS-NB-CPT-ECRITS        PIC 9(07) VALUE 0.
+           05  WS-NB-CPT-AGIOS         PIC 9(07) VALUE 0.
+           05  WS-NB-TRX-LUES          PIC 9(07) VALUE 0.
+           05  WS-NB-TRX-TRAITEES      PIC 9(07) VALUE 0.
+           05  WS-NB-TRX-ACCEPTEES     PIC 9(07) VALUE 0.
+           05  WS-NB-REJETS            PIC 9(07) VALUE 0.
+           05  WS-NB-RELEVES           PIC 9(07) VALUE 0.
+           05  WS-NB-RELEVES-FR        PIC 9(07) VALUE 0.
+           05  WS-NB-RELEVES-EN        PIC 9(07) VALUE 0.
+           05  WS-NB-LANGUE-DEFAUT     PIC 9(07) VALUE 0.
+
+      *>   Bank default language, used when thee customer has none
+       01  WS-LANGUE-DEFAUT            PIC X(02) VALUE "FR".
+      *>   Statement date YYYYMMDD: the run date
+       01  WS-DATE-ARRETE              PIC 9(08) VALUE 0.
+
+      *>   Movements of the current account, for its statement.
+      *>   Reset each time a new account is read.
+       01  WS-CUMULS-COMPTE.
+           05  WS-CUM-SOLDE-INIT       PIC S9(11)V99   VALUE 0.
+           05  WS-CUM-CREDITS          PIC 9(11)V99    VALUE 0.
+           05  WS-CUM-DEBITS           PIC 9(11)V99    VALUE 0.
+           05  WS-CUM-AGIOS            PIC 9(09)V99    VALUE 0.
 
       *>   Reject counters by reason: entry n counts code R0n
        01  WS-REJET-PAR-CODE.
@@ -232,6 +260,13 @@
                display "MAJCPT - OPEN RAPPORT FAILED, FS=" WS-FS-RAP
                perform 9900-ABANDON
            end-if
+           open output F-RELEVES
+           if WS-FS-REL not = "00"
+               display "MAJCPT - OPEN RELEVES FAILED, FS=" WS-FS-REL
+               perform 9900-ABANDON
+           end-if
+      *>   Statement date: first 8 chars of CURRENT-DATE (YYYYMMDD)
+           move function current-date(1:8) to WS-DATE-ARRETE
 
            perform 8100-LIRE-COMPTE
            perform 8200-LIRE-TRANSACTION.
@@ -263,6 +298,7 @@
       *>   -------------------------------------------------------------
        2100-ECRIRE-COMPTE.
            perform 2150-CALCULER-AGIOS
+           perform 2160-ECRIRE-RELEVE
            add WS-CPT-SOLDE to WS-TOT-SOLDES-FIN
            move WS-CPT-RECORD to MAJ-RECORD
            write MAJ-RECORD
@@ -295,6 +331,7 @@
                            perform 9900-ABANDON
                    end-subtract
                    add WS-AGIOS to WS-TOT-AGIOS
+                   move WS-AGIOS to WS-CUM-AGIOS
                    add 1 to WS-NB-CPT-AGIOS
                    move WS-AGIOS       to WS-MONTANT-AFF
                    move WS-CPT-SOLDE   to WS-SOLDE-AFF
@@ -302,6 +339,47 @@
                            WS-MONTANT-AFF " SOLDE " WS-SOLDE-AFF
                end-if
            end-if.        
+
+      *>   -------------------------------------------------------------
+      *>   Statement data for an active account, in the customer's
+      *>   language. A missing or unknown code falls back to the bank
+      *>   default and is counted in the repport. The master file is
+      *>   left unchanged so that the data team can fix it.
+      *>   -------------------------------------------------------------
+       2160-ECRIRE-RELEVE.
+           if WS-CPT-ACTIF
+               move spaces             to REL-RECORD
+               move WS-CPT-NUM-COMPTE  to REL-NUM-COMPTE
+               move WS-CPT-NOM-CLIENT  to REL-NOM-CLIENT
+               if WS-CPT-LANGUE-CONNUE
+                   move WS-CPT-CODE-LANGUE to REL-CODE-LANGUE
+               else
+                   move WS-LANGUE-DEFAUT   to REL-CODE-LANGUE
+                   add 1 to WS-NB-LANGUE-DEFAUT
+                   display "LANGUE " WS-CPT-NUM-COMPTE " CODE '"
+                           WS-CPT-CODE-LANGUE "' INCONNU, "
+                           WS-LANGUE-DEFAUT " PAR DEFAUT"
+               end-if
+               move WS-DATE-ARRETE     to REL-DATE-ARRETE
+               move WS-CUM-SOLDE-INIT  to REL-SOLDE-INIT
+               move WS-CUM-CREDITS     to REL-TOT-CREDITS
+               move WS-CUM-DEBITS      to REL-TOT-DEBITS
+               move WS-CUM-AGIOS       to REL-AGIOS
+               move WS-CPT-SOLDE       to REL-SOLDE-FIN
+               write REL-RECORD
+               if WS-FS-REL not = "00"
+                   display "MAJCPT - WRITE RELEVES FAILED, FS="
+                           WS-FS-REL
+                   perform 9900-ABANDON
+               end-if
+               add 1 to WS-NB-RELEVES
+               evaluate true
+                   when REL-LANGUE-FR
+                       add 1 to WS-NB-RELEVES-FR
+                   when REL-LANGUE-EN
+                       add 1 to WS-NB-RELEVES-EN
+               end-evaluate
+           end-if.
            
       *>   --------------------------------------------------------------
       *>   Apply one transaction to the current account
@@ -347,6 +425,7 @@
                    perform 9900-ABANDON
            end-add
            add TRX-MONTANT to WS-TOT-CREDITS
+           add TRX-MONTANT to WS-CUM-CREDITS
            perform 2290-ACCEPTER.
 
       *>   -------------------------------------------------------------
@@ -369,6 +448,7 @@
            else
                move WS-SOLDE-PROJETE to WS-CPT-SOLDE
                add TRX-MONTANT to WS-TOT-DEBITS
+               add TRX-MONTANT to WS-CUM-DEBITS
                perform 2290-ACCEPTER
            end-if.
 
@@ -421,6 +501,9 @@
                                            WS-CLES-CPT-PREC
                    move CPT-RECORD     to  WS-CPT-RECORD
                    add CPT-SOLDE       to  WS-TOT-SOLDES-INIT
+      *>           New account: restart its statement totals
+                   initialize WS-CUMULS-COMPTE
+                   move CPT-SOLDE      to WS-CUM-SOLDE-INIT
            end-read.
       
       *>   -------------------------------------------------------------
@@ -455,7 +538,7 @@
            perform 9100-CONTROLLER-EQUILIBRE
            perform 9200-EDITER-RAPPORT
            close F-COMPTES F-TRANSACTIONS F-COMPTES-MAJ F-REJETS
-               F-RAPPORT
+               F-RAPPORT F-RELEVES   
            evaluate true
                when WS-ECART not = 0
                    move 12 to RETURN-CODE
@@ -534,6 +617,26 @@
                move WS-NB-REJETS-CODE(WS-IDX) to WS-LC-VALEUR
                perform 9220-ECRIRE-COMPTEUR
            end-perform
+
+      *>   Customer statements by language
+           move "RELEVES CLIENTS" to WS-LS-TITRE
+           perform 9210-ECRIRE-SECTION
+           move "RELEVES PRODUITS (COMPTES ACTIFS) ......"
+                                                   to WS-LC-LIBELLE
+           move WS-NB-RELEVES                      to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
+           move "  DONT FRANCAIS (FR) ..................."
+                                                   to WS-LC-LIBELLE
+           move WS-NB-RELEVES-FR                   to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
+           move "  DONT ANGLAIS (EN) ...................."
+                                                   to WS-LC-LIBELLE
+           move WS-NB-RELEVES-EN                   to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
+           move "LANGUE ABSENTE OU INCONNUE ............."
+                                                   to WS-LC-LIBELLE
+           move WS-NB-LANGUE-DEFAUT                to WS-LC-VALEUR
+           perform 9220-ECRIRE-COMPTEUR
 
       *>   Accounting balance check
            move "EQUILIBRE COMPTABLE" to WS-LS-TITRE
