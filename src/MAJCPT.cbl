@@ -16,34 +16,38 @@
        environment division.
        input-output section.
        file-control.
+      *>   Logical file names only: the real paths are given at run time
+      *>   throught the DD_<name> environment variables, like JCL DD cards
+      *>   The same executable runs on test or production data.
+
       *>   Input: account master file, sorted by account number
            select F-COMPTES
-               assign to "data/comptes.dat"
+               assign to COMPTES
                organization is line sequential
                file STATUS is WS-FS-CPT.
       *>   Input: daily transactions, sorted by account, date, time
            select F-TRANSACTIONS
-               assign to "data/transactions.dat"
+               assign to TRANSAC
                organization is line sequential
                file STATUS is WS-FS-TRX.
       *>   Output: updated account master file
            select F-COMPTES-MAJ
-               assign to "data/out/comptes-maj.dat"
+               assign to COMPTMAJ
                organization is line sequential
                file STATUS is WS-FS-MAJ.
       *>   Output: rejected transactions
            select F-REJETS
-               assign to "data/out/rejets.dat"
+               assign to REJETS
                organization is line sequential
                file STATUS is WS-FS-REJ.
       *>   Output: financial control report for the accounting team
            select F-RAPPORT
-               assign to "data/out/rapport.txt"
+               assign to RAPPORT
                organization is line sequential
                file STATUS is WS-FS-RAP.
       *>   Output: statement data for the document composition tool
            select F-RELEVES
-               assign to "data/out/releves.dat"
+               assign to RELEVES
                organization is line sequential
                file status is WS-FS-REL.
        
