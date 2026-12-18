@@ -49,9 +49,12 @@ data/transactions.dat ──┘                    ├──> data/out/releves.d
 │   ├── TRXREC.cpy        transaction
 │   ├── REJREC.cpy        rejet
 │   └── RELREC.cpy        données de relevé client
-├── data/                 jeux de test en entrée
-│   ├── comptes.dat
-│   └── transactions.dat
+├── data/                 jeux de données en entrée
+│   ├── comptes.dat       jeu nominal
+│   ├── transactions.dat
+│   └── test/             jeux de test des cas limites
+│       ├── comptes-non-trie.dat
+│       └── transactions-vide.dat
 └── src/
     └── MAJCPT.cbl        programme principal
 ```
@@ -80,16 +83,47 @@ chmod +x build.sh   # une seule fois
 ./build.sh build    # compile seulement
 ```
 
-Équivalent manuel :
+### Affectation des fichiers
+
+Le programme ne contient aucun chemin : il ne connaît que des **noms logiques**
+(`ASSIGN TO COMPTES`). À l'exécution, GnuCOBOL lit le vrai chemin dans la variable
+d'environnement `DD_<nom>`, comme une carte `DD` du JCL sur mainframe. Le même
+exécutable traite ainsi des données de test ou de production sans recompilation.
+
+| Nom logique | Variable | Chemin par défaut (`build.sh`) |
+|---|---|---|
+| `COMPTES` | `DD_COMPTES` | `data/comptes.dat` |
+| `TRANSAC` | `DD_TRANSAC` | `data/transactions.dat` |
+| `COMPTMAJ` | `DD_COMPTMAJ` | `data/out/comptes-maj.dat` |
+| `REJETS` | `DD_REJETS` | `data/out/rejets.dat` |
+| `RAPPORT` | `DD_RAPPORT` | `data/out/rapport.txt` |
+| `RELEVES` | `DD_RELEVES` | `data/out/releves.dat` |
+
+`build.sh` garde toute variable déjà définie, ce qui permet de remplacer un fichier
+au lancement.
+
+### Jeux de test
+
+```bash
+./build.sh                                              # jeu nominal, code retour 4
+DD_COMPTES=data/test/comptes-non-trie.dat ./build.sh    # comptes mal triés, code retour 16
+DD_TRANSAC=data/test/transactions-vide.dat ./build.sh   # aucune transaction, code retour 0
+```
+
+### Équivalent manuel
 
 ```bash
 mkdir -p bin data/out
 cobc -x -free -I copy -o bin/majcpt src/MAJCPT.cbl
+export DD_COMPTES=data/comptes.dat DD_TRANSAC=data/transactions.dat
+export DD_COMPTMAJ=data/out/comptes-maj.dat DD_REJETS=data/out/rejets.dat
+export DD_RAPPORT=data/out/rapport.txt DD_RELEVES=data/out/releves.dat
 ./bin/majcpt
 ```
 
-Le programme doit être lancé depuis la racine du projet : les chemins des fichiers
-sont relatifs.
+Sans ces variables, le programme ne trouve pas ses fichiers et s'arrête avec le
+code retour 16 (`OPEN COMPTES FAILED, FS=35`). Les chemins par défaut sont relatifs :
+lancer le programme depuis la racine du projet.
 
 ## Formats des fichiers
 
@@ -229,6 +263,8 @@ le batch affiche `LANGUE 10000000005 CODE '  ' INCONNU, FR PAR DEFAUT`.
 
 ## Points techniques
 
+- **Noms de fichiers logiques** : `ASSIGN TO <nom>` et variables `DD_<nom>`,
+  l'équivalent des cartes `DD` du JCL.
 - **Copybooks paramétrés** : `CPTREC` sert pour le fichier lu, le fichier écrit et la
   zone de travail, grâce à `COPY ... REPLACING ==:PFX:== BY ==...==`.
 - **Arithmétique décimale exacte** : montants en `PIC 9V99`, calculs protégés par
