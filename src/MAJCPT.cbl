@@ -18,27 +18,27 @@
            select F-COMPTES
                assign to "data/comptes.dat"
                organization is line sequential
-               file status is WS-FS-CPT.
+               file STATUS is WS-FS-CPT.
       *>   Input: daily transactions, sorted by account, date, time
            select F-TRANSACTIONS
                assign to "data/transactions.dat"
                organization is line sequential
-               file status is WS-FS-TRX.
+               file STATUS is WS-FS-TRX.
       *>   Output: updated account master file
            select F-COMPTES-MAJ
                assign to "data/out/comptes-maj.dat"
                organization is line sequential
-               file status is WS-FS-MAJ.
+               file STATUS is WS-FS-MAJ.
       *>   Output: rejected transactions
            select F-REJETS
                assign to "data/out/rejets.dat"
                organization is line sequential
-               file status is WS-FS-REJ.
+               file STATUS is WS-FS-REJ.
       *>   Output: financial control report for the accounting team
            select F-RAPPORT
                assign to "data/out/rapport.txt"
                organization is line sequential
-               file status is WS-FS-RAP.
+               file STATUS is WS-FS-RAP.
        
        data division.
        file section.
@@ -59,7 +59,7 @@
        01  RAP-LIGNE                   PIC X(80).
 
        working-storage section.
-      *> File status of every file ("00" = OK, "10" = end of file)
+      *> File STATUS of every file ("00" = OK, "10" = end of file)
        01  WS-FILE-STATUS.
            05  WS-FS-CPT           PIC X(02) VALUE SPACES.
            05  WS-FS-TRX           PIC X(02) VALUE SPACES.
@@ -177,7 +177,7 @@
            05  FILLER                  PIC X(03) VALUE SPACES.
            05  WS-LC-LIBELLE           PIC X(40).
            05  WS-LC-VALEUR            PIC Z(06)9.
-           05  FILLER                  PIC X(30) VALUES SPACES.
+           05  FILLER                  PIC X(30) VALUE SPACES.
 
       *>   Label + amount
        01  WS-LIGNE-MONTANT.
@@ -488,7 +488,7 @@
            string  WS-DS-JJ "/" WS-DS-MM "/" WS-DS-AAAA
                    delimited by size into WS-LT-DATE
            end-string
-           string  WS-DS-HH ":" WS-DS-MN ":" WS-LT-HEURE
+           string  WS-DS-HH ":" WS-DS-MN ":" WS-LT-SS
                    delimited by size into WS-LT-HEURE
            end-string
            move WS-LIGNE-TIRETS to RAP-LIGNE
@@ -533,7 +533,7 @@
                move WS-LIB-MOTIF(WS-IDX)   to WS-LC-LIBELLE
                move WS-NB-REJETS-CODE(WS-IDX) to WS-LC-VALEUR
                perform 9220-ECRIRE-COMPTEUR
-           end-perform.
+           end-perform
 
       *>   Accounting balance check
            move "EQUILIBRE COMPTABLE" to WS-LS-TITRE
@@ -570,11 +570,11 @@
            move spaces to RAP-LIGNE
            perform 9290-ECRIRE-LIGNE
            if WS-ECART = 0
-               move " STATUS : EQUILIBRE VERIFIE AU CENTIME PRES"
+               move " STATUT : EQUILIBRE VERIFIE AU CENTIME PRES"
                                        to RAP-LIGNE
            else
                move 
-                 " STATUS : DESEQUILIBRE COMPTABLE, ARRETE NON CERTIFIE"
+                 " STATUT : DESEQUILIBRE COMPTABLE, ARRETE NON CERTIFIE"
                                        to RAP-LIGNE
            end-if
            perform 9290-ECRIRE-LIGNE
